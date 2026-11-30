@@ -9,7 +9,8 @@ use ambient_auction_api::state::{
     ConfigPolicyV2, ConfigPolicyV2Flags, RequestTier, RequestTierConfigV2,
 };
 use ambient_auction_api::{
-    BundleVerificationDisputeV2Kind, PUBKEY_BYTES, REQUEST_BUNDLE_SEED, instruction::*,
+    BundleVerificationDisputeV2Kind, FluxPagePricing, PUBKEY_BYTES, REQUEST_BUNDLE_SEED,
+    instruction::*,
 };
 use solana_sdk::{
     incinerator,
@@ -25,9 +26,10 @@ use super::init_config_plan;
 use super::{
     find_auction, find_bundle_dispute_verifier_page_v2, find_bundle_registry,
     find_bundle_verification_dispute_v2, find_bundle_verifier_page_v2, find_child_bundle,
-    find_config_policy_v2, init_bundle_plan, open_bundle_escrow_v4_plan,
-    open_priced_bundle_escrow_v4_plan, open_small_bundle_escrow_v4_plan, place_bid_plan,
-    request_job_plan, reveal_bid_plan, submit_job_plan,
+    find_config_policy_v2, init_bundle_plan, miner_flux_balance_address,
+    open_bundle_escrow_v4_plan, open_priced_bundle_escrow_v4_plan,
+    open_small_bundle_escrow_v4_plan, place_bid_plan, request_job_plan, reveal_bid_plan,
+    submit_job_plan,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -92,6 +94,7 @@ fn build_post_bundle_pricing_instruction(
     bundle_escrow: Pubkey,
     page_index: u16,
     pricing_entries: &[ambient_auction_api::BundleJobPricingV4],
+    flux: Option<FluxPagePricing>,
 ) -> Instruction {
     assert!(
         !pricing_entries.is_empty(),
@@ -118,15 +121,18 @@ fn build_post_bundle_pricing_instruction(
         bundle_verifier_page: &AccountMeta::new(bundle_verifier_page, false),
     };
 
+    let pricing = PostBundlePricingArgs {
+        page_index,
+        pricing_entry_count: pricing_entries.len() as u8,
+        _reserved: [0; 5],
+        pricing_entries: padded_pricing_entries,
+    };
     Instruction {
         program_id: target_program_id,
-        data: PostBundlePricingArgs {
-            page_index,
-            pricing_entry_count: pricing_entries.len() as u8,
-            _reserved: [0; 5],
-            pricing_entries: padded_pricing_entries,
-        }
-        .to_bytes(),
+        data: match flux {
+            Some(flux) => PostFluxBundlePricingArgs { pricing, flux }.to_bytes(),
+            None => pricing.to_bytes(),
+        },
         accounts: account_metas.iter_owned().collect::<Vec<_>>(),
     }
 }
@@ -1109,6 +1115,26 @@ pub fn post_bundle_pricing(
         bundle_escrow,
         page_index,
         pricing_entries,
+        None,
+    )
+}
+
+/// Posts fixed Flux awards and ordinary per-token prices in their original job order.
+pub fn post_flux_bundle_pricing(
+    target_program_id: Pubkey,
+    coordinator: Pubkey,
+    bundle_escrow: Pubkey,
+    page_index: u16,
+    pricing_entries: &[ambient_auction_api::BundleJobPricingV4],
+    flux: FluxPagePricing,
+) -> Instruction {
+    build_post_bundle_pricing_instruction(
+        target_program_id,
+        coordinator,
+        bundle_escrow,
+        page_index,
+        pricing_entries,
+        Some(flux),
     )
 }
 
@@ -1213,6 +1239,34 @@ pub fn finalize_bundle_verification_v2_with_remaining_accounts(
     quorum_verifier_bitmap: u8,
     remaining_accounts: &[AccountMeta],
 ) -> Instruction {
+    finalize_bundle_verification_v2_with_args(
+        target_program_id,
+        coordinator,
+        bundle_escrow,
+        winner_node,
+        requester_refund_recipient,
+        FinalizeBundleVerificationV2Args {
+            verification_hash,
+            accepted_output_tokens,
+            winner_payout_lamports,
+            verdict,
+            quorum_verifier_bitmap,
+            _reserved: [0; 6],
+        },
+        remaining_accounts,
+    )
+}
+
+/// Builds a finalize instruction from the exact arguments covered by the verifier signatures.
+pub fn finalize_bundle_verification_v2_with_args(
+    target_program_id: Pubkey,
+    coordinator: Pubkey,
+    bundle_escrow: Pubkey,
+    winner_node: Pubkey,
+    requester_refund_recipient: Pubkey,
+    args: FinalizeBundleVerificationV2Args,
+    remaining_accounts: &[AccountMeta],
+) -> Instruction {
     let config_policy = find_config_policy_v2(target_program_id);
     let account_metas = FinalizeBundleVerificationV2Accounts {
         coordinator: &AccountMeta::new(coordinator, true),
@@ -1229,15 +1283,7 @@ pub fn finalize_bundle_verification_v2_with_remaining_accounts(
 
     Instruction {
         program_id: target_program_id,
-        data: FinalizeBundleVerificationV2Args {
-            verification_hash,
-            accepted_output_tokens,
-            winner_payout_lamports,
-            verdict,
-            quorum_verifier_bitmap,
-            _reserved: [0; 6],
-        }
-        .to_bytes(),
+        data: args.to_bytes(),
         accounts: account_metas.iter_owned().collect::<Vec<_>>(),
     }
 }
@@ -1257,37 +1303,56 @@ pub fn finalize_disputed_bundle_verification_v2(
     quorum_verifier_bitmap: u8,
     bundle_verifier_page_pairs: &[(Pubkey, Pubkey)],
 ) -> Instruction {
-    let bundle_verification_dispute =
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow);
-    let mut trailing_accounts = Vec::with_capacity(3 + bundle_verifier_page_pairs.len() * 2);
-    trailing_accounts.push(bundle_verification_dispute);
-    trailing_accounts.push(bond_refund_recipient);
-    trailing_accounts.push(incinerator::ID);
-    for (staging_page, canonical_page) in bundle_verifier_page_pairs {
-        trailing_accounts.push(*staging_page);
-        trailing_accounts.push(*canonical_page);
-    }
-    let mut instruction = finalize_bundle_verification_v2(
+    finalize_disputed_bundle_verification_v2_with_args(
         target_program_id,
         coordinator,
         bundle_escrow,
         winner_node,
         requester_refund_recipient,
-        verification_hash,
-        accepted_output_tokens,
-        winner_payout_lamports,
-        verdict,
-        quorum_verifier_bitmap,
-        &trailing_accounts,
-    );
-    let first_staging_account = instruction.accounts.len() - trailing_accounts.len() + 3;
-    for staging_account in instruction.accounts[first_staging_account..]
-        .iter_mut()
-        .step_by(2)
-    {
-        staging_account.is_writable = false;
+        bond_refund_recipient,
+        FinalizeBundleVerificationV2Args {
+            verification_hash,
+            accepted_output_tokens,
+            winner_payout_lamports,
+            verdict,
+            quorum_verifier_bitmap,
+            _reserved: [0; 6],
+        },
+        bundle_verifier_page_pairs,
+    )
+}
+
+/// Finalizes a dispute with the signed payout and the corresponding staging and canonical pages.
+#[allow(clippy::too_many_arguments)]
+pub fn finalize_disputed_bundle_verification_v2_with_args(
+    target_program_id: Pubkey,
+    coordinator: Pubkey,
+    bundle_escrow: Pubkey,
+    winner_node: Pubkey,
+    requester_refund_recipient: Pubkey,
+    bond_refund_recipient: Pubkey,
+    args: FinalizeBundleVerificationV2Args,
+    bundle_verifier_page_pairs: &[(Pubkey, Pubkey)],
+) -> Instruction {
+    let bundle_verification_dispute =
+        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow);
+    let mut trailing_accounts = Vec::with_capacity(3 + bundle_verifier_page_pairs.len() * 2);
+    trailing_accounts.push(AccountMeta::new(bundle_verification_dispute, false));
+    trailing_accounts.push(AccountMeta::new(bond_refund_recipient, false));
+    trailing_accounts.push(AccountMeta::new(incinerator::ID, false));
+    for (staging_page, canonical_page) in bundle_verifier_page_pairs {
+        trailing_accounts.push(AccountMeta::new_readonly(*staging_page, false));
+        trailing_accounts.push(AccountMeta::new(*canonical_page, false));
     }
-    instruction
+    finalize_bundle_verification_v2_with_args(
+        target_program_id,
+        coordinator,
+        bundle_escrow,
+        winner_node,
+        requester_refund_recipient,
+        args,
+        &trailing_accounts,
+    )
 }
 
 pub fn dispute_bundle_verification_v2(
@@ -1392,6 +1457,43 @@ pub fn claim_small_credits_v4(
         program_id: target_program_id,
         accounts: accounts.iter_owned().collect(),
         data: ClaimSmallCreditsV4Args {}.to_bytes(),
+    }
+}
+
+/// Credits one escrow's Flux award to its winner. The payer funds the first account creation.
+pub fn claim_flux_earnings(
+    target_program_id: Pubkey,
+    payer: Pubkey,
+    bundle_escrow: Pubkey,
+    miner: Pubkey,
+    requester_refund_recipient: Pubkey,
+) -> Instruction {
+    let balance = miner_flux_balance_address(target_program_id, miner);
+    let accounts = ClaimFluxEarningsAccounts {
+        payer: &AccountMeta::new(payer, true),
+        bundle_escrow: &AccountMeta::new(bundle_escrow, false),
+        miner_balance: &AccountMeta::new(balance, false),
+        requester_refund_recipient: &AccountMeta::new(requester_refund_recipient, false),
+        system_program: &AccountMeta::new_readonly(system_program::ID, false),
+    };
+    Instruction {
+        program_id: target_program_id,
+        accounts: accounts.iter_owned().collect(),
+        data: ClaimFluxEarningsArgs {}.to_bytes(),
+    }
+}
+
+/// Withdraws whole lamports to the signing miner's wallet.
+pub fn withdraw_flux_earnings(target_program_id: Pubkey, miner: Pubkey) -> Instruction {
+    let balance = miner_flux_balance_address(target_program_id, miner);
+    let accounts = WithdrawFluxEarningsAccounts {
+        miner: &AccountMeta::new(miner, true),
+        miner_balance: &AccountMeta::new(balance, false),
+    };
+    Instruction {
+        program_id: target_program_id,
+        accounts: accounts.iter_owned().collect(),
+        data: WithdrawFluxEarningsArgs {}.to_bytes(),
     }
 }
 
