@@ -3,8 +3,8 @@ use ambient_auction_api::state::RequestTier;
 use ambient_auction_api::{
     AUCTION_SEED, BID_SEED, BUNDLE_DISPUTE_VERIFIER_PAGE_V2_SEED, BUNDLE_ESCROW_V2_SEED,
     BUNDLE_REGISTRY_SEED, BUNDLE_VERIFICATION_DISPUTE_V2_SEED, BUNDLE_VERIFIER_PAGE_V2_SEED,
-    CONFIG_POLICY_V2_SEED, CONFIG_SEED, JOB_REQUEST_SEED, PUBKEY_BYTES, REPLAY_ANCHOR_V1_SEED,
-    REQUEST_BUNDLE_SEED,
+    CONFIG_POLICY_V2_SEED, CONFIG_SEED, JOB_REQUEST_SEED, MINER_FLUX_BALANCE_SEED, PUBKEY_BYTES,
+    REPLAY_ANCHOR_V1_SEED, REQUEST_BUNDLE_SEED,
 };
 use solana_sdk::pubkey::{MAX_SEED_LEN, Pubkey};
 
@@ -113,6 +113,15 @@ pub fn find_config() -> Pubkey {
 
 pub fn find_config_policy_v2(target_program_id: Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[CONFIG_SEED, CONFIG_POLICY_V2_SEED], &target_program_id).0
+}
+
+/// Derives one Flux balance account for the miner under the selected program.
+pub fn miner_flux_balance_address(target_program_id: Pubkey, miner: Pubkey) -> Pubkey {
+    Pubkey::find_program_address(
+        &[MINER_FLUX_BALANCE_SEED, miner.as_ref()],
+        &target_program_id,
+    )
+    .0
 }
 
 pub fn find_bundle_escrow_v2(
