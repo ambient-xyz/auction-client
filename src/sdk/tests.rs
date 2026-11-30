@@ -967,6 +967,131 @@ fn post_bundle_pricing_derives_page_and_zero_pads_entries() {
 }
 
 #[test]
+fn flux_pricing_uses_the_same_page_and_preserves_the_exact_amount() {
+    let program = Pubkey::new_unique();
+    let coordinator = Pubkey::new_unique();
+    let escrow = Pubkey::new_unique();
+    let entries = [sample_pricing_entry(1, 512, 22)];
+    let flux = ambient_auction_api::FluxPagePricing {
+        job_bitmap: 1,
+        micro_lamports: [48_000, 0, 0, 0, 0, 0],
+        ..Default::default()
+    };
+    let ordinary = post_bundle_pricing(program, coordinator, escrow, 1, &entries);
+    let exact = post_flux_bundle_pricing(program, coordinator, escrow, 1, &entries, flux);
+    assert_eq!(exact.program_id, program);
+    assert_eq!(exact.accounts, ordinary.accounts);
+    assert_eq!(exact.data[0], AuctionInstruction::PostBundlePricing as u8);
+    let args = ambient_auction_api::PostFluxBundlePricingArgs::try_from(&exact.data[1..]).unwrap();
+    assert_eq!(
+        args.pricing,
+        PostBundlePricingArgs::try_from(&ordinary.data[1..]).unwrap()
+    );
+    assert_eq!(args.flux, flux);
+}
+
+#[test]
+fn flux_claim_and_withdrawal_use_the_recorded_miners_balance() {
+    let program = Pubkey::new_unique();
+    let miner = Pubkey::new_unique();
+    let payer = Pubkey::new_unique();
+    let escrow = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
+    let balance =
+        Pubkey::find_program_address(&[b"miner_flux_balance", miner.as_ref()], &program).0;
+    assert_eq!(miner_flux_balance_address(program, miner), balance);
+    let claim = claim_flux_earnings(program, payer, escrow, miner, refund);
+    assert_eq!(claim.program_id, program);
+    assert_eq!(claim.data, [41]);
+    assert_eq!(
+        claim.accounts,
+        [
+            AccountMeta::new(payer, true),
+            AccountMeta::new(escrow, false),
+            AccountMeta::new(balance, false),
+            AccountMeta::new(refund, false),
+            AccountMeta::new_readonly(solana_system_interface::program::ID, false),
+        ]
+    );
+    let withdraw = withdraw_flux_earnings(program, miner);
+    assert_eq!(withdraw.program_id, program);
+    assert_eq!(withdraw.data, [42]);
+    assert_eq!(
+        withdraw.accounts,
+        [
+            AccountMeta::new(miner, true),
+            AccountMeta::new(balance, false)
+        ]
+    );
+}
+
+#[test]
+fn finalize_with_flux_remainder_preserves_all_account_privileges() {
+    let program = Pubkey::new_unique();
+    let coordinator = Pubkey::new_unique();
+    let escrow = Pubkey::new_unique();
+    let winner = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
+    let pages = [AccountMeta::new_readonly(Pubkey::new_unique(), false)];
+    let ordinary = finalize_bundle_verification_v2_with_remaining_accounts(
+        program,
+        coordinator,
+        escrow,
+        winner,
+        refund,
+        [8; 32],
+        512,
+        22,
+        VerificationVerdictV2::Verified,
+        3,
+        &pages,
+    );
+    let args = ambient_auction_api::FinalizeBundleVerificationV2Args::try_from(&ordinary.data[1..])
+        .unwrap()
+        .with_flux_remainder(48_000);
+    let ix = finalize_bundle_verification_v2_with_args(
+        program,
+        coordinator,
+        escrow,
+        winner,
+        refund,
+        args,
+        &pages,
+    );
+    assert_eq!(ix.program_id, program);
+    assert_eq!(ix.accounts, ordinary.accounts);
+    assert_eq!(ix.data[0], ordinary.data[0]);
+    assert_ne!(ix.data, ordinary.data);
+    assert_eq!(
+        ambient_auction_api::FinalizeBundleVerificationV2Args::try_from(&ix.data[1..]).unwrap(),
+        args
+    );
+    let bond_refund = Pubkey::new_unique();
+    let pairs = [(Pubkey::new_unique(), Pubkey::new_unique())];
+    let disputed = finalize_disputed_bundle_verification_v2_with_args(
+        program,
+        coordinator,
+        escrow,
+        winner,
+        refund,
+        bond_refund,
+        args,
+        &pairs,
+    );
+    assert_eq!(disputed.data, ix.data);
+    assert_eq!(
+        &disputed.accounts[6..],
+        &[
+            AccountMeta::new(find_bundle_verification_dispute_v2(program, escrow), false),
+            AccountMeta::new(bond_refund, false),
+            AccountMeta::new(solana_sdk::incinerator::ID, false),
+            AccountMeta::new_readonly(pairs[0].0, false),
+            AccountMeta::new(pairs[0].1, false),
+        ]
+    );
+}
+
+#[test]
 fn seal_bundle_pricing_preserves_read_only_page_order() {
     let program_id = Pubkey::new_unique();
     let coordinator = Pubkey::new_unique();
