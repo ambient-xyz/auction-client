@@ -919,7 +919,11 @@ fn open_priced_bundle_escrow_v4_plan_matches_builder_and_encodes_commitment() {
     );
     assert_eq!(
         owned_account_pubkeys(account_keys.as_accounts().iter_owned()),
-        instruction_pubkeys(&instruction)
+        instruction_pubkeys(&instruction)[..4]
+    );
+    assert_eq!(
+        instruction.accounts[4..],
+        [AccountMeta::new(requester_refund_recipient, false)]
     );
 
     let args = OpenPricedBundleEscrowV4Args::try_from(&instruction.data[1..]).unwrap();

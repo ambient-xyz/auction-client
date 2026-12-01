@@ -517,6 +517,8 @@ pub fn open_small_bundle_escrow_v3_plan(
     (instruction, keys)
 }
 
+/// Returns the instruction and its four common account keys. The instruction also
+/// includes the refund recipient when it differs from the payer.
 #[allow(clippy::too_many_arguments)]
 pub fn open_priced_bundle_escrow_v4_plan(
     target_program_id: Pubkey,
@@ -552,7 +554,10 @@ pub fn open_priced_bundle_escrow_v4_plan(
         config_policy: &AccountMeta::new(account_keys.config_policy, false),
         system_program: &AccountMeta::new_readonly(account_keys.system_program, false),
     };
-
+    let mut accounts: Vec<_> = account_metas.iter_owned().collect();
+    if requester_refund_recipient != payer {
+        accounts.push(AccountMeta::new(requester_refund_recipient, false));
+    }
     (
         Instruction {
             program_id: target_program_id,
@@ -571,7 +576,7 @@ pub fn open_priced_bundle_escrow_v4_plan(
                 pricing_commitment,
             }
             .to_bytes(),
-            accounts: account_metas.iter_owned().collect::<Vec<_>>(),
+            accounts,
         },
         account_keys,
     )
