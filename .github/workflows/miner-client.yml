@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ambient-xyz/auction-api
-          ref: a739dd6640e034bad6df2621eacb041eccf815ad # auction-api PR 42
+          ref: 5110552f1a8776fd5f8bbecaf81e968ce77b71da # auction-api PR 42
           path: api
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
