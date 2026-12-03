@@ -1567,9 +1567,30 @@ pub fn claim_dispute_bond(
     bundle_verification_dispute: Pubkey,
     bond_refund_recipient: Pubkey,
 ) -> Instruction {
+    build_claim_dispute_bond(
+        target_program_id,
+        bundle_verification_dispute,
+        Some(bond_refund_recipient),
+    )
+}
+
+/// Burns a forfeited bond. The recorded recipient can collect the account rent later.
+pub fn burn_dispute_bond(
+    target_program_id: Pubkey,
+    bundle_verification_dispute: Pubkey,
+) -> Instruction {
+    build_claim_dispute_bond(target_program_id, bundle_verification_dispute, None)
+}
+
+fn build_claim_dispute_bond(
+    target_program_id: Pubkey,
+    bundle_verification_dispute: Pubkey,
+    bond_refund_recipient: Option<Pubkey>,
+) -> Instruction {
+    let refund = bond_refund_recipient.map(|key| AccountMeta::new(key, false));
     let accounts = ClaimDisputeBondAccounts {
         bundle_verification_dispute: &AccountMeta::new(bundle_verification_dispute, false),
-        bond_refund_recipient: &AccountMeta::new(bond_refund_recipient, false),
+        bond_refund_recipient: refund.as_ref(),
         incinerator: &AccountMeta::new(incinerator::ID, false),
     };
     Instruction {

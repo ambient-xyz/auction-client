@@ -1062,6 +1062,13 @@ fn bundle_refunds_and_dispute_bonds_have_independent_permissionless_claims() {
             AccountMeta::new(solana_sdk::incinerator::ID, false),
         ]
     );
+    let burn = burn_dispute_bond(program, dispute);
+    assert_eq!(burn.program_id, program);
+    assert_eq!(burn.data, bond.data);
+    assert_eq!(
+        burn.accounts,
+        [bond.accounts[0].clone(), bond.accounts[2].clone()]
+    );
 }
 
 #[test]
