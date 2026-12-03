@@ -181,10 +181,59 @@ pub fn find_bundle_verification_dispute_v2(
     target_program_id: Pubkey,
     bundle_escrow: impl ToClientPubkey,
 ) -> Pubkey {
+    find_bundle_verification_dispute_v2_for_round(target_program_id, bundle_escrow, 0)
+}
+
+pub fn find_bundle_verification_dispute_v2_for_round(
+    target_program_id: Pubkey,
+    bundle_escrow: impl ToClientPubkey,
+    round: u32,
+) -> Pubkey {
     let bundle_escrow = bundle_escrow.to_client_pubkey();
-    Pubkey::find_program_address(
-        &[BUNDLE_VERIFICATION_DISPUTE_V2_SEED, bundle_escrow.as_ref()],
-        &target_program_id,
-    )
-    .0
+    let round_bytes = round.to_le_bytes();
+    let seeds: [&[u8]; 3] = [
+        BUNDLE_VERIFICATION_DISPUTE_V2_SEED,
+        bundle_escrow.as_ref(),
+        &round_bytes,
+    ];
+    let seeds = if round == 0 { &seeds[..2] } else { &seeds[..] };
+    Pubkey::find_program_address(seeds, &target_program_id).0
+}
+
+/// Pass an escrow key to use its original dispute, or `(escrow, round)` to select a dispute explicitly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BundleDisputeRound {
+    escrow: Pubkey,
+    pub(super) round: Option<u32>,
+}
+
+impl From<Pubkey> for BundleDisputeRound {
+    fn from(escrow: Pubkey) -> Self {
+        Self {
+            escrow,
+            round: None,
+        }
+    }
+}
+
+impl From<(Pubkey, u32)> for BundleDisputeRound {
+    fn from((escrow, round): (Pubkey, u32)) -> Self {
+        Self {
+            escrow,
+            round: Some(round),
+        }
+    }
+}
+
+impl BundleDisputeRound {
+    pub(super) fn addresses(self, program: Pubkey) -> (Pubkey, Pubkey) {
+        (
+            self.escrow,
+            find_bundle_verification_dispute_v2_for_round(
+                program,
+                self.escrow,
+                self.round.unwrap_or(0),
+            ),
+        )
+    }
 }

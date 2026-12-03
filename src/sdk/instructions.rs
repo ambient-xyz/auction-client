@@ -24,10 +24,9 @@ use std::num::NonZeroU64;
 
 use super::init_config_plan;
 use super::{
-    find_auction, find_bundle_dispute_verifier_page_v2, find_bundle_registry,
-    find_bundle_verification_dispute_v2, find_bundle_verifier_page_v2, find_child_bundle,
-    find_config_policy_v2, init_bundle_plan, miner_flux_balance_address,
-    open_bundle_escrow_v4_plan, open_priced_bundle_escrow_v4_plan,
+    BundleDisputeRound, find_auction, find_bundle_dispute_verifier_page_v2, find_bundle_registry,
+    find_bundle_verifier_page_v2, find_child_bundle, find_config_policy_v2, init_bundle_plan,
+    miner_flux_balance_address, open_bundle_escrow_v4_plan, open_priced_bundle_escrow_v4_plan,
     open_small_bundle_escrow_v4_plan, place_bid_plan, request_job_plan, reveal_bid_plan,
     submit_job_plan,
 };
@@ -1076,7 +1075,7 @@ pub use post_bundle_result_v3 as post_small_bundle_result_v4;
 pub fn post_small_bundle_dispute_result_v4(
     target_program_id: Pubkey,
     submitter: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     bundle_verifier_page: Pubkey,
     result_hash: [u8; 32],
     posted_output_tokens: u64,
@@ -1084,6 +1083,7 @@ pub fn post_small_bundle_dispute_result_v4(
     page_entries: &[ambient_auction_api::BundleVerifierPageV2Entry],
     input_tokens: &[u64],
 ) -> Instruction {
+    let (bundle_escrow, dispute) = bundle_escrow.into().addresses(target_program_id);
     let mut instruction = post_small_bundle_result_v4(
         target_program_id,
         submitter,
@@ -1095,10 +1095,9 @@ pub fn post_small_bundle_dispute_result_v4(
         page_entries,
         input_tokens,
     );
-    instruction.accounts.push(AccountMeta::new_readonly(
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow),
-        false,
-    ));
+    instruction
+        .accounts
+        .push(AccountMeta::new_readonly(dispute, false));
     instruction
 }
 
@@ -1292,7 +1291,7 @@ pub fn finalize_bundle_verification_v2_with_args(
 pub fn finalize_disputed_bundle_verification_v2(
     target_program_id: Pubkey,
     coordinator: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     winner_node: Pubkey,
     requester_refund_recipient: Pubkey,
     bond_refund_recipient: Pubkey,
@@ -1327,15 +1326,15 @@ pub fn finalize_disputed_bundle_verification_v2(
 pub fn finalize_disputed_bundle_verification_v2_with_args(
     target_program_id: Pubkey,
     coordinator: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     winner_node: Pubkey,
     requester_refund_recipient: Pubkey,
     bond_refund_recipient: Pubkey,
     args: FinalizeBundleVerificationV2Args,
     bundle_verifier_page_pairs: &[(Pubkey, Pubkey)],
 ) -> Instruction {
-    let bundle_verification_dispute =
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow);
+    let (bundle_escrow, bundle_verification_dispute) =
+        bundle_escrow.into().addresses(target_program_id);
     let mut trailing_accounts = Vec::with_capacity(3 + bundle_verifier_page_pairs.len() * 2);
     trailing_accounts.push(AccountMeta::new(bundle_verification_dispute, false));
     trailing_accounts.push(AccountMeta::new(bond_refund_recipient, false));
@@ -1358,12 +1357,12 @@ pub fn finalize_disputed_bundle_verification_v2_with_args(
 pub fn dispute_bundle_verification_v2(
     target_program_id: Pubkey,
     dispute_payer: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     bond_refund_recipient: Pubkey,
     kind: BundleVerificationDisputeV2Kind,
 ) -> Instruction {
-    let bundle_verification_dispute =
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow);
+    let round = bundle_escrow.into();
+    let (bundle_escrow, bundle_verification_dispute) = round.addresses(target_program_id);
     let config_policy = find_config_policy_v2(target_program_id);
     let history = AccountMeta::new_readonly(
         Pubkey::new_from_array(ambient_auction_api::AUCTION_VERIFIERS_HISTORY_ID),
@@ -1383,13 +1382,17 @@ pub fn dispute_bundle_verification_v2(
             .then_some(&history),
     };
 
+    let dispute = DisputeBundleVerificationV2Args {
+        kind,
+        _reserved: [0; 7],
+    };
+    let data = match round.round {
+        Some(round) => DisputeBundleVerificationV2RoundArgs { dispute, round }.to_bytes(),
+        None => dispute.to_bytes(),
+    };
     Instruction {
         program_id: target_program_id,
-        data: DisputeBundleVerificationV2Args {
-            kind,
-            _reserved: [0; 7],
-        }
-        .to_bytes(),
+        data,
         accounts: account_metas.iter_owned().collect::<Vec<_>>(),
     }
 }
@@ -1443,32 +1446,23 @@ pub fn select_initial_with_refund_v2(
 
 pub fn select_replacement_bundle_verifiers_v2(
     target_program_id: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
 ) -> Instruction {
-    select_bundle_verifiers_v2(
-        target_program_id,
-        bundle_escrow,
-        Some(find_bundle_verification_dispute_v2(
-            target_program_id,
-            bundle_escrow,
-        )),
-        None,
-    )
+    let (bundle_escrow, dispute) = bundle_escrow.into().addresses(target_program_id);
+    select_bundle_verifiers_v2(target_program_id, bundle_escrow, Some(dispute), None)
 }
 
 /// Select a paid replacement committee or refund the stored bond recipient.
 pub fn select_paid_replacement_v2(
     target_program_id: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     bond_refund_recipient: Pubkey,
 ) -> Instruction {
+    let (bundle_escrow, dispute) = bundle_escrow.into().addresses(target_program_id);
     select_bundle_verifiers_v2(
         target_program_id,
         bundle_escrow,
-        Some(find_bundle_verification_dispute_v2(
-            target_program_id,
-            bundle_escrow,
-        )),
+        Some(dispute),
         Some(bond_refund_recipient),
     )
 }
@@ -1500,7 +1494,7 @@ pub fn claim_small_credits_v4(
     }
 }
 
-/// Credits one escrow's Flux award to its winner. The payer funds the first account creation.
+/// Credits the winner using the original account list, which includes the refund wallet.
 pub fn claim_flux_earnings(
     target_program_id: Pubkey,
     payer: Pubkey,
@@ -1508,18 +1502,80 @@ pub fn claim_flux_earnings(
     miner: Pubkey,
     requester_refund_recipient: Pubkey,
 ) -> Instruction {
+    build_claim_flux_earnings(
+        target_program_id,
+        payer,
+        bundle_escrow,
+        miner,
+        Some(requester_refund_recipient),
+    )
+}
+
+/// Credits the escrow's award to its winner's balance. The payer funds the first account creation.
+pub fn claim_flux_earnings_to_balance(
+    target_program_id: Pubkey,
+    payer: Pubkey,
+    bundle_escrow: Pubkey,
+    miner: Pubkey,
+) -> Instruction {
+    build_claim_flux_earnings(target_program_id, payer, bundle_escrow, miner, None)
+}
+
+fn build_claim_flux_earnings(
+    target_program_id: Pubkey,
+    payer: Pubkey,
+    bundle_escrow: Pubkey,
+    miner: Pubkey,
+    requester_refund_recipient: Option<Pubkey>,
+) -> Instruction {
     let balance = miner_flux_balance_address(target_program_id, miner);
+    let refund = requester_refund_recipient.map(|key| AccountMeta::new(key, false));
     let accounts = ClaimFluxEarningsAccounts {
         payer: &AccountMeta::new(payer, true),
         bundle_escrow: &AccountMeta::new(bundle_escrow, false),
         miner_balance: &AccountMeta::new(balance, false),
-        requester_refund_recipient: &AccountMeta::new(requester_refund_recipient, false),
+        requester_refund_recipient: refund.as_ref(),
         system_program: &AccountMeta::new_readonly(system_program::ID, false),
     };
     Instruction {
         program_id: target_program_id,
         accounts: accounts.iter_owned().collect(),
         data: ClaimFluxEarningsArgs {}.to_bytes(),
+    }
+}
+
+/// Sends the escrow's available refund to its recorded recipient.
+pub fn claim_bundle_refund(
+    target_program_id: Pubkey,
+    bundle_escrow: Pubkey,
+    requester_refund_recipient: Pubkey,
+) -> Instruction {
+    let accounts = ClaimBundleRefundAccounts {
+        bundle_escrow: &AccountMeta::new(bundle_escrow, false),
+        requester_refund_recipient: &AccountMeta::new(requester_refund_recipient, false),
+    };
+    Instruction {
+        program_id: target_program_id,
+        accounts: accounts.iter_owned().collect(),
+        data: ClaimBundleRefundArgs {}.to_bytes(),
+    }
+}
+
+/// Pays or burns a decided bond according to the outcome recorded in the dispute.
+pub fn claim_dispute_bond(
+    target_program_id: Pubkey,
+    bundle_verification_dispute: Pubkey,
+    bond_refund_recipient: Pubkey,
+) -> Instruction {
+    let accounts = ClaimDisputeBondAccounts {
+        bundle_verification_dispute: &AccountMeta::new(bundle_verification_dispute, false),
+        bond_refund_recipient: &AccountMeta::new(bond_refund_recipient, false),
+        incinerator: &AccountMeta::new(incinerator::ID, false),
+    };
+    Instruction {
+        program_id: target_program_id,
+        accounts: accounts.iter_owned().collect(),
+        data: ClaimDisputeBondArgs {}.to_bytes(),
     }
 }
 
@@ -1615,14 +1671,14 @@ pub fn expire_bundle_escrow_v2(
 
 pub fn expire_disputed_bundle_escrow_v2(
     target_program_id: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     requester_refund_recipient: Pubkey,
     bond_refund_recipient: Pubkey,
     winner_node: Option<Pubkey>,
 ) -> Instruction {
     let config_policy = find_config_policy_v2(target_program_id);
-    let bundle_verification_dispute =
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow);
+    let (bundle_escrow, bundle_verification_dispute) =
+        bundle_escrow.into().addresses(target_program_id);
     let mut remaining_accounts = vec![
         AccountMeta::new(bundle_verification_dispute, false),
         AccountMeta::new(bond_refund_recipient, false),
@@ -1675,20 +1731,18 @@ pub fn close_bundle_verifier_page_v4(
 pub fn authorize_bundle_dispute_evidence_v4(
     target_program_id: Pubkey,
     submitter: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     verification_hash: [u8; 32],
     page_hashes: [[u8; 32]; ambient_auction_api::MAX_BUNDLE_VERIFIER_PAGES as usize],
     quorum_verifier_bitmap: u8,
 ) -> Instruction {
+    let (bundle_escrow, dispute) = bundle_escrow.into().addresses(target_program_id);
     Instruction {
         program_id: target_program_id,
         accounts: vec![
             AccountMeta::new_readonly(submitter, true),
             AccountMeta::new_readonly(bundle_escrow, false),
-            AccountMeta::new(
-                find_bundle_verification_dispute_v2(target_program_id, bundle_escrow),
-                false,
-            ),
+            AccountMeta::new(dispute, false),
             AccountMeta::new_readonly(solana_sdk::sysvar::instructions::ID, false),
         ],
         data: AuthorizeBundleDisputeEvidenceV4Args {
@@ -1712,13 +1766,14 @@ pub fn bundle_dispute_evidence_page_hash(page_bytes: &[u8]) -> Result<[u8; 32], 
 pub fn post_bundle_dispute_result_v2(
     target_program_id: Pubkey,
     submitter: Pubkey,
-    bundle_escrow: Pubkey,
+    bundle_escrow: impl Into<BundleDisputeRound>,
     bundle_verifier_page: Pubkey,
     result_hash: [u8; 32],
     posted_output_tokens: u64,
     page_index: u16,
     page_entries: &[ambient_auction_api::BundleVerifierPageV2Entry],
 ) -> Instruction {
+    let (bundle_escrow, dispute) = bundle_escrow.into().addresses(target_program_id);
     let mut instruction = post_bundle_result_v2(
         target_program_id,
         submitter,
@@ -1729,10 +1784,9 @@ pub fn post_bundle_dispute_result_v2(
         page_index,
         page_entries,
     );
-    instruction.accounts.push(AccountMeta::new_readonly(
-        find_bundle_verification_dispute_v2(target_program_id, bundle_escrow),
-        false,
-    ));
+    instruction
+        .accounts
+        .push(AccountMeta::new_readonly(dispute, false));
     instruction
 }
 
