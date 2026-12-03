@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "ambient-auction-api"
 version = "0.1.0"
-source = "git+https://github.com/ambient-xyz/auction-api?rev=dd0c2271722b17e650cbb46754fb55e55a709e1b#dd0c2271722b17e650cbb46754fb55e55a709e1b"
+source = "git+https://github.com/ambient-xyz/auction-api?rev=cf66d7a1ba70be843302bb28ed606e1aa21cb9fb#cf66d7a1ba70be843302bb28ed606e1aa21cb9fb"
 dependencies = [
  "bytemuck",
  "five8_const 1.0.0",

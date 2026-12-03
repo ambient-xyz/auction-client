@@ -1530,7 +1530,7 @@ fn build_claim_flux_earnings(
 ) -> Instruction {
     let balance = miner_flux_balance_address(target_program_id, miner);
     let refund = requester_refund_recipient.map(|key| AccountMeta::new(key, false));
-    let accounts = ClaimFluxEarningsAccounts {
+    let accounts = ClaimFluxEarningsToBalanceAccounts {
         payer: &AccountMeta::new(payer, true),
         bundle_escrow: &AccountMeta::new(bundle_escrow, false),
         miner_balance: &AccountMeta::new(balance, false),
