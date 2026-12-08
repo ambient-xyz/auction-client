@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ambient-auction-api = { git = "https://github.com/ambient-xyz/auction-api", rev = "317f8b4c032339a2a5f723f443447646a9034850" }
+ambient-auction-api = { git = "https://github.com/ambient-xyz/auction-api", rev = "65e44b7f56c16179145c5342d110ae2f700df2e8" }
 lz4_flex = "0.11.6"
 solana-sdk = "2.3.1"
 solana-system-interface = "1.0.0"
