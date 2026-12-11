@@ -712,7 +712,7 @@ pub fn set_config_policy_v2_small_credit_settings(
     enabled: bool,
     mint: Pubkey,
 ) -> Instruction {
-    set_config_policy_v2_with_args(
+    let mut instruction = set_config_policy_v2_with_args(
         target_program_id,
         authority,
         SetConfigPolicySmallV3Args {
@@ -720,7 +720,13 @@ pub fn set_config_policy_v2_small_credit_settings(
             authority: mint.to_bytes().into(),
             ..empty_set_config_policy_small_v3_args(ConfigPolicyV2PatchKind::SMALL_CREDIT_SETTINGS)
         },
-    )
+    );
+    if enabled {
+        instruction
+            .accounts
+            .push(AccountMeta::new_readonly(mint, false));
+    }
+    instruction
 }
 
 pub fn set_config_policy_v2_small_credit_slash_authority(

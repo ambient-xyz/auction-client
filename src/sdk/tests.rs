@@ -1929,3 +1929,52 @@ fn small_v4_builders_store_the_winner_only_at_open() {
         ]
     );
 }
+
+#[test]
+fn set_config_policy_small_credit_settings_emits_readonly_mint_only_on_enable() {
+    use ambient_auction_api::InstructionBytes;
+
+    let program_id = Pubkey::new_unique();
+    let authority = Pubkey::new_unique();
+    let mint = Pubkey::new_unique();
+    let expected_config_policy = find_config_policy_for_program(program_id);
+    let baseline = SetConfigPolicySmallV3Args::try_from(
+        &set_config_policy_v2_small_credit_slash_authority(program_id, authority, mint).data[1..],
+    )
+    .unwrap();
+
+    let enable = set_config_policy_v2_small_credit_settings(program_id, authority, true, mint);
+    assert_eq!(enable.program_id, program_id);
+    assert_eq!(
+        enable.accounts,
+        vec![
+            AccountMeta::new(authority, true),
+            AccountMeta::new(expected_config_policy, false),
+            AccountMeta::new_readonly(mint, false),
+        ]
+    );
+
+    let disable = set_config_policy_v2_small_credit_settings(program_id, authority, false, mint);
+    assert_eq!(disable.program_id, program_id);
+    assert_eq!(
+        disable.accounts,
+        vec![
+            AccountMeta::new(authority, true),
+            AccountMeta::new(expected_config_policy, false),
+        ]
+    );
+
+    for (instruction, expected_enabled) in [(&enable, 1u8), (&disable, 0u8)] {
+        let expected_args = SetConfigPolicySmallV3Args {
+            patch_kind: ConfigPolicyV2PatchKind::SMALL_CREDIT_SETTINGS,
+            small_credit_enabled: expected_enabled,
+            ..baseline
+        };
+        assert_eq!(instruction.data.len(), 161);
+        assert_eq!(instruction.data, expected_args.to_bytes());
+        assert_eq!(
+            SetConfigPolicySmallV3Args::try_from(&instruction.data[1..]).unwrap(),
+            expected_args
+        );
+    }
+}
