@@ -919,7 +919,11 @@ fn open_priced_bundle_escrow_v4_plan_matches_builder_and_encodes_commitment() {
     );
     assert_eq!(
         owned_account_pubkeys(account_keys.as_accounts().iter_owned()),
-        instruction_pubkeys(&instruction)
+        instruction_pubkeys(&instruction)[..4]
+    );
+    assert_eq!(
+        instruction.accounts[4..],
+        [AccountMeta::new(requester_refund_recipient, false)]
     );
 
     let args = OpenPricedBundleEscrowV4Args::try_from(&instruction.data[1..]).unwrap();
@@ -1013,6 +1017,11 @@ fn flux_claim_and_withdrawal_use_the_recorded_miners_balance() {
             AccountMeta::new_readonly(solana_system_interface::program::ID, false),
         ]
     );
+    let direct = claim_flux_earnings_to_balance(program, payer, escrow, miner);
+    assert_eq!(direct.data, claim.data);
+    assert_eq!(direct.program_id, program);
+    assert_eq!(direct.accounts[..3], claim.accounts[..3]);
+    assert_eq!(direct.accounts[3..], claim.accounts[4..]);
     let withdraw = withdraw_flux_earnings(program, miner);
     assert_eq!(withdraw.program_id, program);
     assert_eq!(withdraw.data, [42]);
@@ -1023,6 +1032,144 @@ fn flux_claim_and_withdrawal_use_the_recorded_miners_balance() {
             AccountMeta::new(balance, false)
         ]
     );
+}
+
+#[test]
+fn bundle_refunds_and_dispute_bonds_have_independent_permissionless_claims() {
+    let program = Pubkey::new_unique();
+    let escrow = Pubkey::new_unique();
+    let dispute = Pubkey::new_unique();
+    let refund = Pubkey::new_unique();
+    let request = claim_bundle_refund(program, escrow, refund);
+    assert_eq!(request.program_id, program);
+    assert_eq!(request.data, [43]);
+    assert_eq!(
+        request.accounts,
+        [
+            AccountMeta::new(escrow, false),
+            AccountMeta::new(refund, false)
+        ]
+    );
+
+    let bond = claim_dispute_bond(program, dispute, refund);
+    assert_eq!(bond.program_id, program);
+    assert_eq!(bond.data, [44]);
+    assert_eq!(
+        bond.accounts,
+        [
+            AccountMeta::new(dispute, false),
+            AccountMeta::new(refund, false),
+            AccountMeta::new(solana_sdk::incinerator::ID, false),
+        ]
+    );
+    let burn = burn_dispute_bond(program, dispute);
+    assert_eq!(burn.program_id, program);
+    assert_eq!(burn.data, bond.data);
+    assert_eq!(
+        burn.accounts,
+        [bond.accounts[0].clone(), bond.accounts[2].clone()]
+    );
+}
+
+#[test]
+fn a_second_dispute_uses_its_own_address_throughout_the_dispute() {
+    use ambient_auction_api::{
+        BUNDLE_VERIFICATION_DISPUTE_V2_SEED, BundleVerificationDisputeV2Kind,
+    };
+    let program = Pubkey::new_unique();
+    let escrow = Pubkey::new_unique();
+    let wallet = Pubkey::new_unique();
+    let round = 512_u32;
+    let expected = Pubkey::find_program_address(
+        &[
+            BUNDLE_VERIFICATION_DISPUTE_V2_SEED,
+            escrow.as_ref(),
+            &round.to_le_bytes(),
+        ],
+        &program,
+    )
+    .0;
+    let original = Pubkey::find_program_address(
+        &[BUNDLE_VERIFICATION_DISPUTE_V2_SEED, escrow.as_ref()],
+        &program,
+    )
+    .0;
+    assert_eq!(
+        find_bundle_verification_dispute_v2_for_round(program, escrow, 0),
+        original
+    );
+    assert_eq!(
+        find_bundle_verification_dispute_v2_for_round(program, escrow, round),
+        expected
+    );
+    let kind = BundleVerificationDisputeV2Kind::PaidVerdictDispute;
+    let old = dispute_bundle_verification_v2(program, wallet, escrow, wallet, kind);
+    let selected_round = (escrow, round);
+    let new = dispute_bundle_verification_v2(program, wallet, selected_round, wallet, kind);
+    assert_eq!(old.accounts[2], AccountMeta::new(original, false));
+    assert_eq!(new.accounts[2], AccountMeta::new(expected, false));
+    assert_eq!(old.data.len(), 9);
+    assert_eq!(&new.data[..9], old.data);
+    assert_eq!(&new.data[9..], round.to_le_bytes());
+    let page = find_bundle_dispute_verifier_page_v2(program, escrow, 0);
+    let hashes = [[3; 32]; ambient_auction_api::MAX_BUNDLE_VERIFIER_PAGES as usize];
+    let entries = [sample_page_entry()];
+    let select = select_replacement_bundle_verifiers_v2(program, selected_round);
+    let paid = select_paid_replacement_v2(program, selected_round, wallet);
+    let expire = expire_disputed_bundle_escrow_v2(program, selected_round, wallet, wallet, None);
+    let auth =
+        authorize_bundle_dispute_evidence_v4(program, wallet, selected_round, [1; 32], hashes, 3);
+    let post = post_bundle_dispute_result_v2(
+        program,
+        wallet,
+        selected_round,
+        page,
+        [1; 32],
+        42,
+        0,
+        &entries,
+    );
+    let small = post_small_bundle_dispute_result_v4(
+        program,
+        wallet,
+        selected_round,
+        page,
+        [1; 32],
+        42,
+        0,
+        &entries,
+        &[12],
+    );
+    let finalize = finalize_disputed_bundle_verification_v2(
+        program,
+        wallet,
+        selected_round,
+        wallet,
+        wallet,
+        wallet,
+        [1; 32],
+        24,
+        22,
+        VerificationVerdictV2::Verified,
+        3,
+        &[(page, find_bundle_verifier_page_v2(program, escrow, 0))],
+    );
+    for meta in [
+        &select.accounts[3],
+        &paid.accounts[3],
+        &expire.accounts[3],
+        &auth.accounts[2],
+        &finalize.accounts[6],
+    ] {
+        assert_eq!(meta, &new.accounts[2]);
+    }
+    for instruction in [post, small] {
+        assert_eq!(instruction.accounts[3], AccountMeta::new(page, false));
+        assert_eq!(
+            instruction.accounts[4],
+            AccountMeta::new_readonly(expected, false)
+        );
+    }
 }
 
 #[test]
@@ -1781,4 +1928,53 @@ fn small_v4_builders_store_the_winner_only_at_open() {
             solana_sdk::instruction::AccountMeta::new_readonly(keys.config_policy, false),
         ]
     );
+}
+
+#[test]
+fn set_config_policy_small_credit_settings_emits_readonly_mint_only_on_enable() {
+    use ambient_auction_api::InstructionBytes;
+
+    let program_id = Pubkey::new_unique();
+    let authority = Pubkey::new_unique();
+    let mint = Pubkey::new_unique();
+    let expected_config_policy = find_config_policy_for_program(program_id);
+    let baseline = SetConfigPolicySmallV3Args::try_from(
+        &set_config_policy_v2_small_credit_slash_authority(program_id, authority, mint).data[1..],
+    )
+    .unwrap();
+
+    let enable = set_config_policy_v2_small_credit_settings(program_id, authority, true, mint);
+    assert_eq!(enable.program_id, program_id);
+    assert_eq!(
+        enable.accounts,
+        vec![
+            AccountMeta::new(authority, true),
+            AccountMeta::new(expected_config_policy, false),
+            AccountMeta::new_readonly(mint, false),
+        ]
+    );
+
+    let disable = set_config_policy_v2_small_credit_settings(program_id, authority, false, mint);
+    assert_eq!(disable.program_id, program_id);
+    assert_eq!(
+        disable.accounts,
+        vec![
+            AccountMeta::new(authority, true),
+            AccountMeta::new(expected_config_policy, false),
+        ]
+    );
+
+    for (instruction, expected_enabled) in [(&enable, 1u8), (&disable, 0u8)] {
+        let expected_args = SetConfigPolicySmallV3Args {
+            patch_kind: ConfigPolicyV2PatchKind::SMALL_CREDIT_SETTINGS,
+            small_credit_enabled: expected_enabled,
+            ..baseline
+        };
+        assert_eq!(instruction.data.len(), 161);
+        assert_eq!(instruction.data, expected_args.to_bytes());
+        assert_eq!(
+            SetConfigPolicySmallV3Args::try_from(&instruction.data[1..]).unwrap(),
+            expected_args
+        );
+    }
 }
