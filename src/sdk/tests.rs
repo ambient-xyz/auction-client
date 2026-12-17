@@ -991,6 +991,45 @@ fn flux_pricing_uses_the_same_page_and_preserves_the_exact_amount() {
 }
 
 #[test]
+fn replay_class_removal_address_depends_on_program_class_and_node() {
+    // Each case after the first changes just one seed or the program.
+    // The last address needs bump 253.
+    for (program, class, node, expected) in [
+        (
+            0x11,
+            0x33,
+            0x44,
+            "G7Md8n8nKmmzi19vqWzWvybNYHGLiWQd41Ra5u4hAYi9",
+        ),
+        (
+            0x12,
+            0x33,
+            0x44,
+            "66vG6S3VHhyJou8xvJBHXucT8HSWgt6w2fnrHUtJUtUR",
+        ),
+        (
+            0x11,
+            0x34,
+            0x44,
+            "8omMgC7fWEeAe73sKrv9uL4bAQHmjj6nDRkYf4mDQDbJ",
+        ),
+        (
+            0x11,
+            0x33,
+            0x45,
+            "282ZuxfnBqLwNYAa5T55ZPFYkovp6b9aRf4RZVS4go3e",
+        ),
+    ] {
+        let address = find_replay_class_removal_v1(
+            Pubkey::new_from_array([program; 32]),
+            [class; 32],
+            Pubkey::new_from_array([node; 32]),
+        );
+        assert_eq!(address.to_string(), expected);
+    }
+}
+
+#[test]
 fn flux_claim_and_withdrawal_use_the_recorded_miners_balance() {
     let program = Pubkey::new_unique();
     let miner = Pubkey::new_unique();
